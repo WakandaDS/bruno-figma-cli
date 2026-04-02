@@ -13,6 +13,7 @@ import { homedir, platform, tmpdir } from 'os';
 import { createServer } from 'http';
 import { FigJamClient } from './figjam-client.js';
 import { FigmaClient } from './figma-client.js';
+import { saveToken, loadToken, removeToken, hasToken, whoami, getComments, getFileMetadata } from './figma-rest.js';
 import { isPatched, patchFigma, unpatchFigma, getFigmaCommand, getCdpPort, getFigmaBinaryPath } from './figma-patch.js';
 import { listComponents, getComponent, getAllComponents, VISUAL_COMPONENTS } from './shadcn.js';
 import { listBlocks, getBlock } from './blocks/index.js';
@@ -7941,6 +7942,134 @@ program
     console.log(chalk.bold('  Pronto! Próximo passo:'));
     console.log(chalk.cyan('  node src/index.js connect') + chalk.dim(' — liga ao Figma Desktop'));
     console.log('');
+  });
+
+// ============ AUTH ============
+
+const authCmd = program
+  .command('auth')
+  .description('Gerir autenticação com a Figma REST API');
+
+authCmd
+  .command('set-token <token>')
+  .description('Guardar token de acesso Figma localmente (não é mostrado nem registado)')
+  .action((token) => {
+    saveToken(token);
+    console.log(chalk.green('✓ Token guardado em ~/.figma-ds-cli/.figma-token'));
+    console.log(chalk.dim('  Para confirmar: node src/index.js auth status'));
+  });
+
+authCmd
+  .command('status')
+  .description('Verificar se há token guardado')
+  .action(async () => {
+    if (!hasToken()) {
+      console.log(chalk.yellow('○ Sem token guardado'));
+      console.log(chalk.dim('  Corre: node src/index.js auth set-token <token>'));
+      return;
+    }
+    const spinner = ora('A validar token...').start();
+    try {
+      const me = await whoami();
+      spinner.succeed(`Token válido — autenticado como ${chalk.bold(me.handle || me.email)}`);
+    } catch (e) {
+      spinner.fail(`Token guardado mas inválido: ${e.message}`);
+    }
+  });
+
+authCmd
+  .command('logout')
+  .description('Remover token guardado')
+  .action(() => {
+    if (removeToken()) {
+      console.log(chalk.green('✓ Token removido'));
+    } else {
+      console.log(chalk.gray('○ Nenhum token para remover'));
+    }
+  });
+
+authCmd
+  .command('whoami')
+  .description('Mostrar utilizador autenticado')
+  .action(async () => {
+    const spinner = ora('A obter perfil...').start();
+    try {
+      const me = await whoami();
+      spinner.stop();
+      console.log(chalk.bold(`\n  ${me.handle}`));
+      if (me.email) console.log(chalk.gray(`  ${me.email}`));
+      console.log();
+    } catch (e) {
+      spinner.fail(e.message);
+    }
+  });
+
+// ============ COMMENTS ============
+
+const commentsCmd = program
+  .command('comments')
+  .description('Comentários de ficheiros Figma via REST API');
+
+commentsCmd
+  .command('list <fileKey>')
+  .description('Listar comentários de um ficheiro Figma')
+  .option('--mention <name>', 'Filtrar por menção ou autor (ex: "Rita Leonardo")')
+  .option('--open', 'Mostrar apenas comentários abertos')
+  .option('--resolved', 'Mostrar apenas comentários resolvidos')
+  .option('--author <name>', 'Filtrar apenas por autor')
+  .action(async (fileKey, options) => {
+    const spinner = ora('A carregar comentários...').start();
+    try {
+      const comments = await getComments(fileKey);
+      spinner.stop();
+
+      let filtered = comments;
+
+      if (options.open) filtered = filtered.filter(c => !c.resolved_at);
+      if (options.resolved) filtered = filtered.filter(c => !!c.resolved_at);
+
+      if (options.mention) {
+        const q = options.mention.toLowerCase();
+        filtered = filtered.filter(c => {
+          const msg = c.message.toLowerCase();
+          const handle = (c.user?.handle || '').toLowerCase();
+          return msg.includes(q) || handle.includes(q);
+        });
+      }
+
+      if (options.author) {
+        const q = options.author.toLowerCase();
+        filtered = filtered.filter(c => (c.user?.handle || '').toLowerCase().includes(q));
+      }
+
+      if (filtered.length === 0) {
+        console.log(chalk.yellow('  Nenhum comentário encontrado com esses filtros.'));
+        return;
+      }
+
+      filtered.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+      const open = filtered.filter(c => !c.resolved_at).length;
+      const resolved = filtered.filter(c => c.resolved_at).length;
+      console.log(chalk.bold(`\n  ${filtered.length} comentários`) + chalk.gray(` (${open} abertos, ${resolved} resolvidos)\n`));
+
+      for (const c of filtered) {
+        const status = c.resolved_at ? chalk.green('✓') : chalk.yellow('○');
+        const date = c.created_at.slice(0, 10);
+        const author = chalk.cyan(c.user?.handle || '?');
+        const msg = c.message.slice(0, 120).replace(/\n/g, ' ');
+        const meta = c.client_meta?.node_id;
+        const nodeParam = meta ? `&node-id=${meta.replace(':', '-')}` : '';
+        const link = chalk.dim(`https://www.figma.com/design/${fileKey}/?comment-id=${c.id}${nodeParam}`);
+
+        console.log(`  ${status} ${chalk.gray(date)} ${author}`);
+        console.log(`    ${msg}`);
+        console.log(`    ${link}`);
+        console.log();
+      }
+    } catch (e) {
+      spinner.fail(e.message);
+    }
   });
 
 program.parse();

@@ -16,5 +16,3 @@ screenshot.png
 *.base
 nul
 
-# Auditorias locais
-audit/
